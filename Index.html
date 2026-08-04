@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>P2P Fantasy Basketball League</title>
+    <!-- Tailwind CSS for sleek, modern UI -->
+    <script src="https://jsdelivr.net"></script>
+    <!-- PeerJS for direct browser-to-browser data syncing -->
+    <script src="https://unpkg.com"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 font-sans p-6">
+
+    <div class="max-w-6xl mx-auto space-y-6">
+        <!-- Header -->
+        <header class="flex justify-between items-center border-b border-slate-700 pb-4">
+            <h1 class="text-3xl font-extrabold text-orange-500 tracking-tight">🏀 CourtSync <span class="text-sm font-light text-slate-400">P2P Fantasy NBA</span></h1>
+            <div class="bg-slate-800 p-3 rounded-lg border border-slate-700 text-sm">
+                <span class="font-bold">Your Lobby ID:</span> 
+                <span id="my-peer-id" class="text-orange-400 font-mono select-all">Connecting...</span>
+            </div>
+        </header>
+
+        <!-- Connection and Sync Panel -->
+        <section class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-800 p-4 rounded-xl border border-slate-700">
+            <div>
+                <h2 class="text-lg font-bold mb-2 text-slate-300">Invite a Teammate</h2>
+                <p class="text-xs text-slate-400 mb-3">Share your Lobby ID with your league partner so they can connect to your roster draft.</p>
+            </div>
+            <div class="flex gap-2 items-end">
+                <input id="remote-peer-id" type="text" placeholder="Paste teammate's Lobby ID" class="w-full bg-slate-900 border border-slate-600 rounded px-3 py-2 text-sm focus:outline-none focus:border-orange-500">
+                <button id="connect-btn" class="bg-orange-600 hover:bg-orange-500 text-white font-semibold px-5 py-2 rounded text-sm transition">Connect</button>
+            </div>
+        </section>
+
+        <!-- Connection Status Banner -->
+        <div id="connection-status" class="bg-amber-900/40 border border-amber-600/50 text-amber-300 text-xs px-4 py-2 rounded-lg hidden text-center">
+            Establishing connection...
+        </div>
+
+        <!-- Main Workspace -->
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Available Player Pool (Draft Board) -->
+            <div class="bg-slate-800 p-4 rounded-xl border border-slate-700 lg:col-span-1">
+                <h3 class="text-xl font-bold mb-4 text-orange-400 border-b border-slate-700 pb-2">Draft Pool</h3>
+                <div id="player-pool" class="space-y-2 max-h-[500px] overflow-y-auto pr-1">
+                    <!-- Loaded dynamically via JavaScript -->
+                </div>
+            </div>
+
+            <!-- Sync'd Fantasy Team Rosters -->
+            <div class="lg:col-span-2 space-y-6">
+                <!-- Team 1 -->
+                <div class="bg-slate-800 p-4 rounded-xl border border-slate-700">
+                    <h3 class="text-xl font-bold mb-3 text-blue-400 flex justify-between items-center">
+                        <span>Home Team Roster</span>
+                        <span id="team-1-count" class="text-xs bg-slate-700 px-2 py-1 rounded text-slate-300">0 / 5 Players</span>
+                    </h3>
+                    <div id="team-1-roster" class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        <p class="text-sm text-slate-500 italic p-3 col-span-2 text-center border border-dashed border-slate-700 rounded">No players drafted yet.</p>
+                    </div>
+                </div>
+
+                <!-- Team 2 -->
+                <div class="bg-slate-800 p-4 rounded-xl border border-slate-700">
+                    <h3 class="text-xl font-bold mb-3 text-purple-400 flex justify-between items-center">
+                        <span>Away Team Roster</span>
+                        <span id="team-2-count" class="text-xs bg-slate-700 px-2 py-1 rounded text-slate-300">0 / 5 Players</span>
+                    </h3>
+                    <div id="team-2-roster" class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        <p class="text-sm text-slate-500 italic p-3 col-span-2 text-center border border-dashed border-slate-700 rounded">Teammate hasn't drafted yet.</p>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Application Logic and Real-time syncing -->
+    <script>
+        // Sample Pool of NBA players with baseline projected fantasy values
+        const nbaPlayers = [
+            { id: 1, name: "Nikola Jokic", pos: "C", team: "DEN", proj: 58.5 },
+            { id: 2, name: "Luka Doncic", pos: "G", team: "DAL", proj: 56.2 },
+            { id: 3, name: "Giannis Antetokounmpo", pos: "F", team: "MIL", proj: 54.8 },
+            { id: 4, name: "Shai Gilgeous-Alexander", pos: "G", team: "OKC", proj: 52.1 },
+            { id: 5, name: "Joel Embiid", pos: "C", team: "PHI", proj: 55.0 },
+            { id: 6, name: "Jayson Tatum", pos: "F", team: "BOS", proj: 48.3 },
+            { id: 7, name: "Stephen Curry", pos: "G", team: "GSW", proj: 45.1 },
+            { id: 8, name: "Anthony Davis", pos: "F/C", team: "LAL", proj: 51.4 },
+            { id: 9, name: "Kevin Durant", pos: "F", team: "PHX", proj: 46.8 },
+            { id: 10, name: "Tyrese Haliburton", pos: "G", team: "IND", proj: 47.2 }
+        ];
+
+        // Core App State
+        let gameState = {
+            draftedIds: [],
+            team1: [], // Local browser user's team
+            team2: []  // Remote connected peer's team
+        };
+
+        let peer = null;
+        let activeConnection = null;
+        let isHost = false;
+
+        // Initialize PeerJS Connection
+        function initP2P() {
+            // Generates a random public cloud brokered ID for peer discovery
+            peer = new Peer();
+
+            peer.on('open', (id) => {
+                document.getElementById('my-peer-id').innerText = id;
+            });
+
+            // Handle incoming connections from peer browsers
+            peer.on('connection', (conn) => {
+                activeConnection = conn;
+                setupConnectionListeners();
+                showStatus("Teammate connected! Real-time syncing active.", "bg-green-900/40 border-green-600/50 text-green-300");
+                // Synchronise current data block to incoming user
+                sendState();
+            });
+        }
+
+        // Establish connection to another user's ID
+        document.getElementById('connect-btn').addEventListener('click', () => {
+            const remoteId = document.getElementById('remote-peer-id').value.trim();
+            if (!remoteId) return alert("Please enter a valid remote Lobby ID");
+
+            showStatus("Connecting to peer browser...", "bg-amber-900/40 border-amber-600/50 text-amber-300");
+            activeConnection = peer.connect(remoteId);
+            setupConnectionListeners();
+        });
+
+        function setupConnectionListeners() {
+            activeConnection.on('open', () => {
+                showStatus("Connected to team match! Draft board synchronized.", "bg-green-900/40 border-green-600/50 text-green-300");
+            });
+
+            // Listen for data payloads arriving over WebRTC channels
+            activeConnection.on('data', (data) => {
+                if (data.type === "STATE_SYNC") {
+                    // Swap perspectives: remote player's local team is our team2
+                    gameState.draftedIds = data.state.draftedIds;
+                    gameState.team1 = data.state.team2; 
+                    gameState.team2 = data.state.team1;
+                    renderUI();
+                }
+            });
+        }
+
+        // Transmit structural updates instantly across browsers
+        function sendState() {
+            if (activeConnection && activeConnection.open) {
+                activeConnection.send({
+                    type: "STATE_SYNC",
+                    state: gameState
+                });
+            }
+        }
+
+        function showStatus(text, classes) {
+            const el = document.getElementById('connection-status');
+            el.innerText = text;
+            el.className = `text-xs px-4 py-2 rounded-lg text-center ${classes}`;
+        }
+
+        // Draft a player onto your local team
+        window.draftPlayer = function(playerId) {
+            if (gameState.draftedIds.includes(playerId)) return;
+            if (gameState.team1.length >= 5) {
+                alert("Your roster is full! (Max 5 players)");
+                return;
+            }
+
+            const player = nbaPlayers.find(p => p.id === playerId);
+            gameState.team1.push(player);
+            gameState.draftedIds.push(playerId);
+            
+            renderUI();
+            sendState(); // Instantly sync change across browsers
+        }
+
+        // Re-render UI components dynamically based on state array changes
+        function renderUI() {
+            const poolContainer = document.getElementById('player-pool');
+            poolContainer.innerHTML = '';
+
+            nbaPlayers.forEach(player => {
+                const isDrafted = gameState.draftedIds.includes(player.id);
+                const item = document.createElement('div');
+                item.className = `flex justify-between items-center p-3 rounded-lg border text-sm transition ${isDrafted ? 'bg-slate-800/40 border-slate-800 text-slate-500 line-through' : 'bg-slate-700/50 border-slate-600 hover:border-orange-500/50'}`;
+                
+                item.innerHTML = `
+                    <div>
+                        <span class="font-bold text-slate-200">${player.name}</span>
+                        <span class="text-xs ml-2 text-slate-400 px-1.5 py-0.5 bg-slate-800 rounded">${player.pos} - ${player.team}</span>
+                    </div>
+                    <div class="flex items-center gap-3">
+${player.proj} Proj${!isDrafted ? <button onclick="draftPlayer(${player.id})" class="bg-orange-600 hover:bg-orange-500 text-white font-medium text-xs px-2.5 py-1 rounded transition">Draft</button> : <span class="text-xs italic text-slate-600">Taken</span>}`;poolContainer.appendChild(item);});// Render Local Teamconst team1Container = document.getElementById('team-1-roster');document.getElementById('team-1-count').innerText = ${gameState.team1.length} / 5 Players;if(gameState.team1.length === 0) {team1Container.innerHTML = <p class="text-sm text-slate-500 italic p-3 col-span-2 text-center border border-dashed border-slate-700 rounded">No players drafted yet.</p>;} else {team1Container.innerHTML = gameState.team1.map(p => <div class="bg-slate-700/30 border border-blue-500/20 p-3 rounded-lg flex justify-between items-center text-sm"> <span><b class="text-blue-400">${p.pos}</b> ${p.name}</span> <span class="font-mono text-slate-400 text-xs">${p.proj} PTS</span> </div>).join('');}// Render Peer Teamconst team2Container = document.getElementById('team-2-roster');document.getElementById('team-2-count').innerText = ${gameState.team2.length} / 5 Players;if(gameState.team2.length === 0) {team2Container.innerHTML = <p class="text-sm text-slate-500 italic p-3 col-span-2 text-center border border-dashed border-slate-700 rounded">Teammate hasn't drafted yet.</p>;} else {team2Container.innerHTML = gameState.team2.map(p => <div class="bg-slate-700/30 border border-purple-500/20 p-3 rounded-lg flex justify-between items-center text-sm"> <span><b class="text-purple-400">${p.pos}</b> ${p.name}</span> <span class="font-mono text-slate-400 text-xs">${p.proj} PTS</span> </div>).join('');}}// Run application on window loadinitP2P();renderUI();
+---
+
+### 🛠️ How to Deploy This to GitHub Pages
+
+1. **Create a GitHub Repository:** Go to [GitHub](https://github.com) and create a new public repository named `fantasy-basketball`.
+2. **Upload the Code:** Commit the snippet above into a file exactly named `index.html`.
+3. **Turn on Hosting:** 
+   * Navigate to the **Settings** tab of your repository.
+   * On the left sidebar, click **Pages**.
+   * Under "Build and deployment", set the source branch to `main` (or `master`) and folder path to `/ (root)`.
+   * Click **Save**.
+4. **Play:** In 1–2 minutes, GitHub will give you a live URL (e.g., `https://github.io`).
+
+---
+
+### 🕹️ How to Play with a Friend
+
+1. Open your live GitHub page link.
+2. Copy the randomly generated **Lobby ID** at the top right of your screen.
+3. Send that ID string to your teammate.
+4. Your friend opens the same link on their device, pastes your string into the text input, and hits **Connect**.
+5. Once your banners turn green, draft a player—they will immediately grey out on your teammate's dashboard and lock into your active squad!
+
+<FollowUp>
+Would you like help extending this script to include **real-time live point tracking** or a **head-to-head points calculator** built right into the UI?
+</FollowUp>
